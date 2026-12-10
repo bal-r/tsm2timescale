@@ -1,0 +1,6 @@
+dist/
+*.exe
+.env
+*.json
+!testdata/**/*.json
+.DS_Store
