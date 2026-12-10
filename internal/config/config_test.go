@@ -58,3 +58,26 @@ func TestDiscoverBucketTargets(t *testing.T) {
 	}
 }
 
+func TestSchemaAndChunkParsing(t *testing.T) {
+	if s, err := ValidateSchema(""); err != nil || s != "historian" {
+		t.Fatalf("expected default historian schema, got %q err=%v", s, err)
+	}
+	if _, err := ValidateSchema("123bad"); err == nil {
+		t.Fatal("expected invalid schema error")
+	}
+	if d, err := ParseChunkDuration("auto"); err != nil || d != 0 {
+		t.Fatalf("expected auto -> 0, got %v err=%v", d, err)
+	}
+	if d, err := ParseChunkDuration("30d"); err != nil || FormatPGInterval(d) != "30 days" {
+		t.Fatalf("expected 30 days, got %v (%q) err=%v", d, FormatPGInterval(d), err)
+	}
+	if _, err := ParseChunkDuration("5h"); err == nil {
+		t.Fatal("expected error for sub-day duration not dividing 24h")
+	}
+	ov, err := ParseChunkOverrides("high_freq_press=1h,sparse_events=30d")
+	if err != nil || ov["high_freq_press"] != 3600e9 || FormatPGInterval(ov["high_freq_press"]) != "1 hour" {
+		t.Fatalf("unexpected chunk overrides: %+v err=%v", ov, err)
+	}
+}
+
+

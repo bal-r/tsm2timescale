@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -174,4 +176,87 @@ func DiscoverBucketTargets(engineDir, retentionPolicy string, excludeIDs map[str
 	}
 	return targets, nil
 }
+
+var pgIdentRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+
+// ValidateSchema validates a PostgreSQL schema identifier (lowercase alphanumeric + underscore, <= 63 chars).
+func ValidateSchema(schema string) (string, error) {
+	s := strings.TrimSpace(strings.ToLower(schema))
+	if s == "" {
+		return "historian", nil
+	}
+	if !pgIdentRE.MatchString(s) {
+		return "", fmt.Errorf("invalid PostgreSQL schema name %q (must match ^[a-z][a-z0-9_]{0,62}$)", schema)
+	}
+	return s, nil
+}
+
+// ParseChunkDuration parses human-friendly TimescaleDB chunk intervals such as "1h", "6h", "1d", "7d", "30d",
+// or "auto" (which returns 0, nil).
+func ParseChunkDuration(raw string) (time.Duration, error) {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	if s == "" || s == "auto" {
+		return 0, nil
+	}
+	if strings.HasSuffix(s, "d") {
+		n, err := strconv.Atoi(strings.TrimSuffix(s, "d"))
+		if err != nil || n <= 0 {
+			return 0, fmt.Errorf("invalid day chunk duration %q", raw)
+		}
+		return time.Duration(n) * 24 * time.Hour, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d < time.Hour {
+		return 0, fmt.Errorf("invalid chunk duration %q (use 'auto', '1h', '6h', '1d', '7d', '30d', etc.)", raw)
+	}
+	if d < 24*time.Hour && (24*time.Hour)%d != 0 {
+		return 0, fmt.Errorf("sub-day chunk duration %q must evenly divide 24h", raw)
+	}
+	return d, nil
+}
+
+// ParseChunkOverrides parses "measurementA=1h,bucket/measurementB=30d" into a lookup map.
+func ParseChunkOverrides(spec string) (map[string]time.Duration, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return nil, nil
+	}
+	out := make(map[string]time.Duration)
+	for _, part := range strings.Split(spec, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		kv := strings.SplitN(part, "=", 2)
+		if len(kv) != 2 || strings.TrimSpace(kv[0]) == "" {
+			return nil, fmt.Errorf("invalid chunk override %q (expected <measurement>=<duration>)", part)
+		}
+		dur, err := ParseChunkDuration(kv[1])
+		if err != nil || dur <= 0 {
+			return nil, fmt.Errorf("invalid chunk override %q: %w", part, err)
+		}
+		out[strings.TrimSpace(kv[0])] = dur
+	}
+	return out, nil
+}
+
+// FormatPGInterval formats a chunk duration into a PostgreSQL INTERVAL literal (e.g. "1 hour", "1 day", "30 days").
+func FormatPGInterval(d time.Duration) string {
+	if d <= 0 {
+		return "1 day"
+	}
+	if d%(24*time.Hour) == 0 {
+		days := int(d / (24 * time.Hour))
+		if days == 1 {
+			return "1 day"
+		}
+		return fmt.Sprintf("%d days", days)
+	}
+	hours := int(d / time.Hour)
+	if hours == 1 {
+		return "1 hour"
+	}
+	return fmt.Sprintf("%d hours", hours)
+}
+
 
