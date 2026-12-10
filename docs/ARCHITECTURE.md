@@ -12,10 +12,10 @@ Key safety invariants enforced by `internal/tsmscan`:
 
 1. **Zero-WAL assertion**: Before scanning any bucket, `VerifyEmptyWAL` asserts every file under `wal/<bucket_id>` is `0` bytes. Quiesce `influxd` cleanly before migrating so nothing is stranded in the WAL.
 2. **Never call `tsm1.FileStore.Open`**: In InfluxDB v2's storage engine, `FileStore.Open` can rename or mutate `.tsm` files it considers corrupt. `tsm2timescale` only opens individual files via `os.Open` (`O_RDONLY`) + `tsm1.NewTSMReader`.
-3. **Bounded `ReaderPool` + `ReadAt` streaming**: Holding 2 GiB `mmap`s open across hundreds of shard files blows working-set RAM (especially on Windows). `ReaderPool` keeps a small LRU of `TSMReader` handles strictly for short-lived index and tombstone lookups, while block payloads are streamed via sequential 16 KiB read-ahead `ReadAt` buffers.
+3. **Bounded `ReaderPool` + `ReadAt` streaming**: Holding 2 GiB `mmap`s open across hundreds of shard files blows working-set RAM. `ReaderPool` keeps a small LRU of `TSMReader` handles strictly for short-lived index and tombstone lookups, while block payloads are streamed via sequential 16 KiB read-ahead `ReadAt` buffers.
 4. **100% block CRC32 + per-file tombstones**: Every TSM block's IEEE CRC32 checksum is verified on read. Per-file `.tombstone` ranges are applied *before* cross-file merging.
 5. **Two-level deduplication & k-way LWW merge**:
-   - Failed compactions (especially common on Windows NTFS) leave byte-identical blocks scattered across dozens or hundreds of overlapping `.tsm` files. `SignalCursor` collapses byte-identical lower-priority blocks in `O(1)` after CRC32 + `bytes.Equal` verification without decoding them.
+   - Interrupted compactions leave byte-identical blocks scattered across dozens or hundreds of overlapping `.tsm` files. `SignalCursor` collapses byte-identical lower-priority blocks in `O(1)` after CRC32 + `bytes.Equal` verification without decoding them.
    - Overlapping non-identical blocks are merged via k-way timestamp order where the lexicographically greatest `%09d-%09d.tsm` filename wins on identical nanosecond timestamps (matching InfluxDB's `Values.Merge`).
 
 ---
