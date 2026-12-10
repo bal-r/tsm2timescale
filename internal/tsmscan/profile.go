@@ -102,6 +102,7 @@ func ProfileBucketSignals(cat *BucketCatalog, opts ProfileOptions) error {
 	}
 
 	var floatIdxs []int
+	var textIdxs []int
 	for i, sig := range cat.Signals {
 		switch sig.Parsed.ValueType {
 		case ValueTypeBool:
@@ -111,6 +112,8 @@ func ProfileBucketSignals(cat *BucketCatalog, opts ProfileOptions) error {
 		case ValueTypeText:
 			if opts.DictFields[strings.ToLower(sig.Parsed.FieldName)] {
 				sig.Profile = SignalProfile{StorageType: StorageDictI16, IsDict: true}
+			} else if opts.AutoDictMaxCard > 0 {
+				textIdxs = append(textIdxs, i)
 			} else {
 				sig.Profile = SignalProfile{StorageType: StorageText}
 			}
@@ -121,16 +124,23 @@ func ProfileBucketSignals(cat *BucketCatalog, opts ProfileOptions) error {
 		}
 	}
 
-	if len(floatIdxs) == 0 {
+	if len(floatIdxs) == 0 && len(textIdxs) == 0 {
 		return nil
 	}
 
 	pool := NewReaderPool(128)
 	defer func() { _ = pool.Close() }()
 
-	jobCh := make(chan int, len(floatIdxs))
+	type profileJob struct {
+		sigIdx  int
+		isFloat bool
+	}
+	jobCh := make(chan profileJob, len(floatIdxs)+len(textIdxs))
 	for _, idx := range floatIdxs {
-		jobCh <- idx
+		jobCh <- profileJob{sigIdx: idx, isFloat: true}
+	}
+	for _, idx := range textIdxs {
+		jobCh <- profileJob{sigIdx: idx, isFloat: false}
 	}
 	close(jobCh)
 
@@ -140,18 +150,28 @@ func ProfileBucketSignals(cat *BucketCatalog, opts ProfileOptions) error {
 		firstErr error
 	)
 
-	if workers > len(floatIdxs) {
-		workers = len(floatIdxs)
+	totalJobs := len(floatIdxs) + len(textIdxs)
+	if workers > totalJobs {
+		workers = totalJobs
 	}
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			var flt tsdb.FloatArray
+			var strs tsdb.StringArray
 			var rawBuf []byte
-			for sigIdx := range jobCh {
-				sig := cat.Signals[sigIdx]
-				prof, err := profileFloatSignal(pool, sig, &flt, &rawBuf)
+			for job := range jobCh {
+				sig := cat.Signals[job.sigIdx]
+				var (
+					prof SignalProfile
+					err  error
+				)
+				if job.isFloat {
+					prof, err = profileFloatSignal(pool, sig, &flt, &rawBuf)
+				} else {
+					prof, err = profileTextSignal(pool, sig, &strs, &rawBuf, opts.AutoDictMaxCard, opts.AutoDictMinSamples)
+				}
 				if err != nil {
 					errMu.Lock()
 					if firstErr == nil {
@@ -166,6 +186,113 @@ func ProfileBucketSignals(cat *BucketCatalog, opts ProfileOptions) error {
 	}
 	wg.Wait()
 	return firstErr
+}
+
+func profileTextSignal(
+	pool *ReaderPool,
+	sig *SignalEntry,
+	strs *tsdb.StringArray,
+	rawBuf *[]byte,
+	maxCard int,
+	minSamples int,
+) (SignalProfile, error) {
+	if minSamples < 1 {
+		minSamples = 50
+	}
+	distinct := make(map[string]struct{}, maxCard+1)
+	total := 0
+	totalLen := 0
+
+	maxFiles := len(sig.Files)
+	if maxFiles > 6 {
+		maxFiles = 6
+	}
+	fileStep := 1
+	if len(sig.Files) > maxFiles {
+		fileStep = len(sig.Files) / maxFiles
+		if fileStep < 1 {
+			fileStep = 1
+		}
+	}
+
+	sampledFiles := 0
+	exceeded := false
+	for fi := 0; fi < len(sig.Files) && sampledFiles < maxFiles && !exceeded; fi += fileStep {
+		ref := sig.Files[fi]
+		entries, _, err := pool.LookupEntriesAndTombstones(ref.File, sig.Parsed.CompositeKey)
+		if err != nil {
+			return SignalProfile{}, err
+		}
+		if len(entries) == 0 {
+			continue
+		}
+		sampledFiles++
+
+		f, err := os.Open(ref.File.Path)
+		if err != nil {
+			return SignalProfile{}, err
+		}
+
+		seenBI := map[int]bool{}
+		var blockIndices []int
+		for k := 0; k < 4; k++ {
+			bi := (k * (len(entries) - 1)) / 3
+			if !seenBI[bi] {
+				seenBI[bi] = true
+				blockIndices = append(blockIndices, bi)
+			}
+		}
+
+		for _, bi := range blockIndices {
+			if exceeded {
+				break
+			}
+			e := entries[bi]
+			if e.Size < 5 {
+				continue
+			}
+			need := int(e.Size)
+			if cap(*rawBuf) < need {
+				*rawBuf = make([]byte, need)
+			}
+			buf := (*rawBuf)[:need]
+			n, rerr := f.ReadAt(buf, e.Offset)
+			if rerr != nil || n < need {
+				continue
+			}
+			rawBlock := buf[4:]
+			if len(rawBlock) == 0 || rawBlock[0] != tsm1.BlockString {
+				continue
+			}
+			if derr := tsm1.DecodeStringArrayBlock(rawBlock, strs); derr != nil {
+				continue
+			}
+			for _, sv := range strs.Values {
+				total++
+				totalLen += len(sv)
+				if _, ok := distinct[sv]; !ok {
+					distinct[strings.Clone(sv)] = struct{}{}
+					if len(distinct) > maxCard {
+						exceeded = true
+						break
+					}
+				}
+			}
+		}
+		_ = f.Close()
+	}
+
+	if !exceeded && total >= minSamples && len(distinct) > 0 && len(distinct) <= maxCard && (totalLen/total) >= 6 {
+		return SignalProfile{
+			StorageType:   StorageDictI16,
+			IsDict:        true,
+			SampledPoints: total,
+		}, nil
+	}
+	return SignalProfile{
+		StorageType:   StorageText,
+		SampledPoints: total,
+	}, nil
 }
 
 func profileFloatSignal(
