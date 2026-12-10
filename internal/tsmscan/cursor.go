@@ -416,7 +416,8 @@ func (sc *SignalCursor) Advance() (bool, error) {
 		sc.stats.LogicalTSMBytes += int64(entry.Size)
 
 		fullInWindow := entry.MinTime >= sc.winMinInc && entry.MaxTime <= sc.winMaxInc
-		highHasTomb := overlapsTombstones(entry.MinTime, entry.MaxTime, cur.tombstones)
+		curTombstones := cur.tombstones
+		highHasTomb := overlapsTombstones(entry.MinTime, entry.MaxTime, curTombstones)
 		sc.advanceBlockCursor(cur)
 
 		// Skip byte-identical lower-priority duplicate blocks in O(1)
@@ -531,7 +532,7 @@ func (sc *SignalCursor) Advance() (bool, error) {
 			}
 		}
 
-		pts, asc, err := decodeBlockFiltered(rawHigh, sc.sig.Parsed.ValueType, sc.winMinInc, sc.winMaxInc, cur.tombstones, &sc.scratch)
+		pts, asc, err := decodeBlockFiltered(rawHigh, sc.sig.Parsed.ValueType, sc.winMinInc, sc.winMaxInc, curTombstones, &sc.scratch)
 		if err != nil {
 			return false, fmt.Errorf("decode %s: %w", cur.file.Path, err)
 		}
