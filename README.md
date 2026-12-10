@@ -1,5 +1,10 @@
 # tsm2timescale
 
+[![CI](https://github.com/bal-r/tsm2timescale/actions/workflows/ci.yml/badge.svg)](https://github.com/bal-r/tsm2timescale/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/bal-r/tsm2timescale?style=flat)](https://github.com/bal-r/tsm2timescale/releases)
+[![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 Read-only, zero-CGO InfluxDB v2 `.tsm` → TimescaleDB migrator.
 
 Because the official migration path off InfluxDB 2.x is apparently:
