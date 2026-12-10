@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -33,3 +35,26 @@ func TestParseBucketTargets(t *testing.T) {
 		t.Fatal("expected error for missing source bucket ID")
 	}
 }
+
+func TestDiscoverBucketTargets(t *testing.T) {
+	engine := t.TempDir()
+	for _, rel := range []string{
+		"data/aaaa1111/autogen/10",
+		"data/bbbb2222/autogen/20",
+		"data/_monitoring/autogen/1",
+		"data/cccc3333/autogen", // no shard subdirs -> skipped
+	} {
+		if err := os.MkdirAll(filepath.Join(engine, rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := DiscoverBucketTargets(engine, "autogen", map[string]bool{"bbbb2222": true})
+	if err != nil {
+		t.Fatalf("DiscoverBucketTargets: %v", err)
+	}
+	if len(got) != 1 || got[0].SourceID != "aaaa1111" {
+		t.Fatalf("expected only aaaa1111, got %+v", got)
+	}
+}
+

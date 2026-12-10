@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -115,3 +116,62 @@ func BucketDataDir(engineDir, sourceID, retentionPolicy string) string {
 func BucketWALDir(engineDir, sourceID string) string {
 	return filepath.Join(engineDir, "wal", sourceID)
 }
+
+// DiscoverBucketTargets scans <engineDir>/data/ for InfluxDB v2 bucket directories that contain
+// at least one shard under retentionPolicy (default "autogen"), excluding internal system buckets
+// (_monitoring, _tasks) and any IDs listed in excludeIDs.
+func DiscoverBucketTargets(engineDir, retentionPolicy string, excludeIDs map[string]bool) ([]BucketTarget, error) {
+	rp := strings.TrimSpace(retentionPolicy)
+	if rp == "" {
+		rp = "autogen"
+	}
+	dataDir := filepath.Join(engineDir, "data")
+	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("read InfluxDB engine data dir %q: %w", dataDir, err)
+	}
+
+	var targets []BucketTarget
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		id := entry.Name()
+		if strings.HasPrefix(id, "_") || excludeIDs[id] {
+			continue
+		}
+		rpDir := filepath.Join(dataDir, id, rp)
+		info, err := os.Stat(rpDir)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		// Only include buckets that actually have at least one shard directory.
+		shards, err := os.ReadDir(rpDir)
+		if err != nil {
+			continue
+		}
+		hasShard := false
+		for _, sh := range shards {
+			if sh.IsDir() {
+				hasShard = true
+				break
+			}
+		}
+		if !hasShard {
+			continue
+		}
+		targets = append(targets, BucketTarget{
+			SourceID:        id,
+			Name:            id,
+			RetentionPolicy: rp,
+		})
+	}
+	sort.Slice(targets, func(i, j int) bool {
+		return targets[i].SourceID < targets[j].SourceID
+	})
+	if len(targets) == 0 {
+		return nil, fmt.Errorf("no InfluxDB v2 buckets with retention policy %q found under %q", rp, dataDir)
+	}
+	return targets, nil
+}
+
